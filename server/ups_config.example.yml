@@ -31,6 +31,11 @@ ups_devices:
       desktop_online_prompt_wait: 180 # Desktop online → prompt user, give 180 s
       desktop_suspend_wait: 360       # Desktop suspended → wait ~6.5 min before waking
       desktop_shutdown_wait: 60       # After issuing shutdown, wait 60 s for confirmation
+      # 'shutting_down' means the desktop's shutdown has only started. Before fsd (after
+      # which NUT powers off every UPS, the desktop's too) wait until the desktop stops
+      # answering ping, plus a margin; never longer than the max. Low battery skips it.
+      desktop_poweroff_margin: 10     # Extra seconds after the last ping reply
+      desktop_poweroff_max_wait: 120  # Upper bound on the whole wait
       wake_online_timeout: 60         # After WoL, wait up to 60 s for desktop to come online
       wol_retry_interval: 20          # Re-send WoL every 20 s while waiting (0 = send once)
 
@@ -62,7 +67,10 @@ ups_devices:
       # still be waking & shutting it down), so it never yanks power from a
       # running/suspended desktop. This is the battery-safety backstop for how long
       # to hold. Keep it comfortably above the primary's worst case
-      # (desktop_suspend_wait + wake_online_timeout + desktop_shutdown_wait).
+      # (desktop_suspend_wait + wake_online_timeout + desktop_shutdown_wait
+      #  + desktop_poweroff_max_wait). Once the desktop reports it is shutting down,
+      # this observer also waits for it to stop answering ping before powering off,
+      # using its own desktop_poweroff_margin / desktop_poweroff_max_wait (10 / 120).
       observer_poweroff_max_wait: 1800
 
     # Instant command used to power the UPS off cleanly. Driver-dependent —

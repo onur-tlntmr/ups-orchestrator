@@ -53,6 +53,13 @@ class TimingConfig:
     # down" or this UPS hitting low battery. Must exceed the primary's worst-case
     # suspend_wait + wake_online_timeout + desktop_shutdown_wait.
     observer_poweroff_max_wait: int = 1800
+    # 'shutting_down' from the desktop means its shutdown has *started*; cutting power
+    # then (fsd makes NUT power off every UPS, the desktop's included) can catch it
+    # mid-shutdown. So wait until the desktop stops answering ping, then this many
+    # seconds more for the last unmount/poweroff steps...
+    desktop_poweroff_margin: int = 10
+    # ...but no longer than this in total. Low battery cuts the wait short.
+    desktop_poweroff_max_wait: int = 120
 
 
 @dataclass
@@ -101,6 +108,8 @@ def _parse_timing(d: dict) -> TimingConfig:
         wake_online_timeout=d.get("wake_online_timeout", TimingConfig.wake_online_timeout),
         wol_retry_interval=d.get("wol_retry_interval", TimingConfig.wol_retry_interval),
         observer_poweroff_max_wait=d.get("observer_poweroff_max_wait", TimingConfig.observer_poweroff_max_wait),
+        desktop_poweroff_margin=d.get("desktop_poweroff_margin", TimingConfig.desktop_poweroff_margin),
+        desktop_poweroff_max_wait=d.get("desktop_poweroff_max_wait", TimingConfig.desktop_poweroff_max_wait),
     )
 
 

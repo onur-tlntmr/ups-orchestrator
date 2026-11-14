@@ -29,7 +29,7 @@ from event_log import (
     EV_DESKTOP_NOTIFIED, EV_WOL_SENT, EV_WOL_FAILED,
     EV_SHUTDOWN_PUSHED, EV_DESKTOP_CONFIRMED, EV_DESKTOP_TIMEOUT,
     EV_DESKTOP_OBSERVED, EV_SELF_SHUTDOWN, EV_SERVER_RESTARTED,
-    EV_UPSCMD_SENT, EV_UPSCMD_FAILED,
+    EV_UPSCMD_SENT, EV_UPSCMD_FAILED, EV_DESKTOP_OFF, EV_DESKTOP_OFF_TIMEOUT,
 )
 from state_store import read_json, write_json, now_ts
 
@@ -209,6 +209,26 @@ class UPSContext:
             logger.error(f"[{self.device.id}] fetch_state_from_desktop error: {exc}")
         return {}
 
+    def _desktop_host(self) -> str:
+        return self.device.desktop.agent_url.split("//")[-1].split(":")[0].split("/")[0]
+
+    def desktop_answers_ping(self) -> bool:
+        """One ICMP echo to the desktop. The desktop agents stop early in a
+        shutdown, but the NIC keeps answering until the machine powers off."""
+        if not self.device.desktop:
+            return False
+        try:
+            result = subprocess.run(
+                ["ping", "-c", "1", "-W", "1", self._desktop_host()],
+                capture_output=True, timeout=5,
+            )
+        except FileNotFoundError:
+            logger.warning(f"[{self.device.id}] ping not found — can't tell when the desktop is off")
+            return False
+        except subprocess.TimeoutExpired:
+            return False
+        return result.returncode == 0
+
     def push_command_to_desktop(self, command: dict) -> bool:
         if not self.device.desktop:
             return False
@@ -295,6 +315,46 @@ class UPSContext:
                 if result.returncode != 0:
                     logger.error(f"[{self.device.id}] Fallback shutdown also failed (rc={result.returncode}): {result.stderr.strip()}")
 
+    def _wait_until_desktop_off(self) -> bool:
+        """Called once the desktop has reported 'shutting_down'/'offline', i.e. its
+        shutdown has *started*. Cutting power now — fsd makes NUT power off every
+        UPS at the end of the server's shutdown, the desktop's included — can catch
+        a slow desktop shutdown halfway (2026-11-14: a hung app held it for 45 s).
+
+        Waits until the desktop stops answering ping, then desktop_poweroff_margin
+        seconds more. Gives up after desktop_poweroff_max_wait, or at once when this
+        UPS hits low battery. Returns False if power came back meanwhile."""
+        if not self.device.desktop:
+            return True
+        timing = self.device.timing
+        started = now_ts()
+        deadline = started + timing.desktop_poweroff_max_wait
+        logger.info(f"[{self.device.id}] Waiting for the desktop to power off (max {timing.desktop_poweroff_max_wait}s)")
+
+        while self.desktop_answers_ping():
+            if self.get_orchestrator_state().get("mode") != MODE_SHUTTING_DOWN:
+                logger.info(f"[{self.device.id}] Power restored while waiting for the desktop to power off")
+                return False
+            status = self.read_ups_status()
+            if status and "LB" in status:
+                logger.warning(f"[{self.device.id}] Low battery — not waiting for the desktop any longer")
+                self._event_log.record(EV_DESKTOP_OFF_TIMEOUT, {"reason": "low_battery", "waited": now_ts() - started})
+                return True
+            if now_ts() >= deadline:
+                logger.warning(f"[{self.device.id}] Desktop still answers ping after {timing.desktop_poweroff_max_wait}s — proceeding")
+                self._event_log.record(EV_DESKTOP_OFF_TIMEOUT, {"reason": "max_wait", "waited": now_ts() - started})
+                return True
+            time.sleep(2)
+
+        logger.info(f"[{self.device.id}] Desktop stopped answering ping after {now_ts() - started}s")
+        self._event_log.record(EV_DESKTOP_OFF, {"waited": now_ts() - started})
+        time.sleep(timing.desktop_poweroff_margin)
+        return self.get_orchestrator_state().get("mode") == MODE_SHUTTING_DOWN
+
+    def _terminal_action_once_desktop_off(self):
+        if self._wait_until_desktop_off():
+            self._terminal_action()
+
     def _terminal_action(self):
         """Final action once the desktop phase is over: power off this UPS
         (observer), shut the server down (primary on battery), or — primary on
@@ -352,8 +412,10 @@ class UPSContext:
                 logger.info(f"[{self.device.id}] Power restored — aborting UPS power-off")
                 return
             if any(o.reports_desktop_down() for o in owners):
-                logger.info(f"[{self.device.id}] Desktop confirmed down — powering off UPS")
+                logger.info(f"[{self.device.id}] Desktop confirmed shutting down — powering off UPS once it is off")
                 self._event_log.record(EV_DESKTOP_CONFIRMED, {"source": "primary"})
+                if not self._wait_until_desktop_off():
+                    return
                 break
             if any(o.finished_desktop_handling() for o in owners):
                 logger.warning(
@@ -398,8 +460,10 @@ class UPSContext:
             # while the desktop is still asleep on a dying UPS. Wait the full window so
             # it has a real chance to wake and shut down (or time out, then proceed).
             if state.get("status") in ("shutting_down", "offline"):
-                logger.info(f"[{self.device.id}] Desktop reported '{state.get('status')}', proceeding with terminal action")
+                logger.info(f"[{self.device.id}] Desktop reported '{state.get('status')}', terminal action once it is off")
                 self._event_log.record(EV_DESKTOP_CONFIRMED, {"status": state.get("status")})
+                if not self._wait_until_desktop_off():
+                    return
                 break
             time.sleep(5)
         else:
@@ -521,7 +585,7 @@ class UPSContext:
                 self.save_orchestrator_state(cur)
             self._event_log.record(EV_DESKTOP_OBSERVED, {"status": new_status})
             self._outage_log.record_end("shutdown_initiated")
-            threading.Thread(target=self._terminal_action, daemon=True).start()
+            threading.Thread(target=self._terminal_action_once_desktop_off, daemon=True).start()
             return
 
         if new_status == "suspended" and orch.get("phase") == PHASE_USER_PROMPT:
@@ -710,8 +774,7 @@ class UPSContext:
                 logger.info(f"[{self.device.id}] Sending WoL to {mac} via SSH relay {relay.host!r}")
                 wol.send(mac, relay_ssh=relay.host, relay_identity_file=relay.identity_file or "")
             else:
-                desktop_ip = self.device.desktop.agent_url.split("//")[-1].split(":")[0]
-                iface = wol.iface_for_ip(desktop_ip)
+                iface = wol.iface_for_ip(self._desktop_host())
                 logger.info(f"[{self.device.id}] Sending WoL to {mac} via {iface!r}")
                 wol.send(mac, iface=iface)
             self._event_log.record(EV_WOL_SENT, {"mac": mac})

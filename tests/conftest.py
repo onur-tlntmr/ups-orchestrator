@@ -30,7 +30,8 @@ def api(monkeypatch, tmp_path):
 
     The fake desktop agent answers each /state fetch with the next entry of
     `desktop_replies` (the last one repeats; {} = unreachable) and obeys a pushed
-    critical_shutdown by reporting 'shutting_down'.
+    critical_shutdown by reporting 'shutting_down'. It does not answer ping, so a
+    wait for the desktop to power off ends at once.
     """
     monkeypatch.setenv("UPS_CONFIG_FILE", str(ROOT / "server" / "ups_config.example.yml"))
     monkeypatch.setenv("UPS_STATE_DIR", str(tmp_path / "state"))
@@ -48,6 +49,7 @@ def api(monkeypatch, tmp_path):
         client=server.APP.test_client(),
         headers={"X-UPS-Token": TOKEN},
         primary=server.CONTEXTS["server-ups"],
+        observer=server.CONTEXTS["desktop-ups"],
         calls=[],
         desktop_replies=[{}],
     )
@@ -72,5 +74,7 @@ def api(monkeypatch, tmp_path):
         monkeypatch.setattr(ctx, "_self_shutdown", lambda: h.calls.append(("fsd",)))
         monkeypatch.setattr(ctx, "_power_off_ups", lambda: h.calls.append(("upscmd",)) or True)
         monkeypatch.setattr(ctx, "_arm_deadline_timer", lambda delay: None)
+        # The desktop is already off (no ping reply) unless a test says otherwise.
+        monkeypatch.setattr(ctx, "desktop_answers_ping", lambda: False)
 
     return h

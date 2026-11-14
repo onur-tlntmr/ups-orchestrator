@@ -33,6 +33,8 @@ Requires(pre):  nut-client
 Requires:       nut-client
 Requires:       curl
 Requires:       iproute
+# ping: before fsd, wait until the desktop has really powered off
+Requires:       iputils
 Requires:       sudo
 Requires:       tzdata
 # Only for a wol_relay in ups_config.yml
