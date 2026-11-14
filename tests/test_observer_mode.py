@@ -36,12 +36,19 @@ def _isolated_logs_dir(monkeypatch, tmp_path):
     monkeypatch.setattr(ups_context, "LOGS_DIR", tmp_path / "logs")
 
 
+@pytest.fixture(autouse=True)
+def _desktop_already_off(monkeypatch):
+    """No real ping: the desktop agent_url is 127.0.0.1, which always answers, so
+    _wait_until_desktop_off would really wait out desktop_poweroff_max_wait."""
+    monkeypatch.setattr(UPSContext, "desktop_answers_ping", lambda self: False)
+
+
 def _make_ctx(role: str, tmp: Path) -> UPSContext:
     device = UPSDeviceConfig(
         id=f"{role}-ups",
         nut_name=f"{role}-ups@localhost",
         role=role,
-        timing=TimingConfig(),
+        timing=TimingConfig(desktop_poweroff_margin=0),
         desktop=DesktopConfig(agent_url="http://127.0.0.1:8788"),
         upscmd=UpscmdConfig(shutdown="shutdown.return"),
     )
