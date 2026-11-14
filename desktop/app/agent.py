@@ -56,10 +56,43 @@ class PreflightStatus(Enum):
     ERROR = "error"
 
 
+_logind_proxy = None
+
+
+def _logind():
+    """logind's Manager on the system bus, or None if it can't be reached."""
+    global _logind_proxy
+    if _logind_proxy is None:
+        try:
+            from pydbus import SystemBus
+            _logind_proxy = SystemBus().get("org.freedesktop.login1", "/org/freedesktop/login1")
+        except Exception as e:
+            logger.warning(f"logind unreachable, /state will say 'online': {e}")
+            return None
+    return _logind_proxy
+
+
+def current_status() -> str:
+    """'online' unless logind is taking the machine down. This agent still answers
+    for a few seconds after a sleep or shutdown has started; saying 'online' then
+    overwrites the power agent's 'suspended' on the server, which then never wakes
+    the desktop (2026-11-12)."""
+    try:
+        logind = _logind()
+        if logind is not None:
+            if logind.PreparingForShutdown:
+                return "shutting_down"
+            if logind.PreparingForSleep:
+                return "suspended"
+    except Exception as e:
+        logger.warning(f"logind query failed: {e}")
+    return "online"
+
+
 def current_state() -> dict:
     return {
         "hostname": hostname,
-        "status": "online",
+        "status": current_status(),
         "user_active": True,
         "source": "desktop-ui-agent",
     }
