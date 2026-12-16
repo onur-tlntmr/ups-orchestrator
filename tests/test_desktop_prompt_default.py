@@ -27,13 +27,13 @@ POWER_OFF = [
 
 
 @pytest.fixture
-def one_second_prompt(monkeypatch):
+def prompt_timeout(monkeypatch, request):
     """Read by the agent's config at import, so it must come before `agent`."""
-    monkeypatch.setenv("UPS_UI_PROMPT_TIMEOUT", "1")
+    monkeypatch.setenv("UPS_UI_PROMPT_TIMEOUT", getattr(request, "param", "1"))
 
 
 @pytest.fixture
-def desktop(one_second_prompt, agent, monkeypatch, tmp_path):
+def desktop(prompt_timeout, agent, monkeypatch, tmp_path):
     """The agent with fake dialogs, a fake server and recorded commands."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -112,11 +112,20 @@ def test_zenity_preselects_sleep(desktop):
 
 
 def test_kdialog_timeout_suspends_and_closes_the_dialog(desktop, tmp_path):
-    desktop.kdialog(f"echo $$ > {tmp_path}/pid; exec /bin/sleep 10")
+    # Outlives the 20 s request timeout: only the agent can close it in time.
+    desktop.kdialog(f"echo $$ > {tmp_path}/pid; exec /bin/sleep 30")
     desktop.outage()
     assert desktop.commands == SUSPEND
     with pytest.raises(ProcessLookupError):
         os.kill(int((tmp_path / "pid").read_text()), 0)
+
+
+@pytest.mark.parametrize("prompt_timeout", ["0"], indirect=True)
+def test_kdialog_without_a_time_limit_waits_for_the_answer(desktop):
+    """0 means no limit, as it does for zenity's own --timeout."""
+    desktop.kdialog("/bin/sleep 0.5; echo cancel")
+    desktop.outage()
+    assert desktop.commands == []
 
 
 def test_kdialog_gets_only_supported_options_and_preselects_sleep(desktop):

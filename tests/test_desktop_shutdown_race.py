@@ -54,10 +54,10 @@ def _onbatt_with_desktop_online(api, clock):
     assert ("push", "ups_state") in api.calls
 
 
-def test_prompt_timeout_shutdown_waits_until_desktop_is_off(api, clock):
+def test_confirmed_shutdown_waits_until_desktop_is_off(api, clock):
     _onbatt_with_desktop_online(api, clock)
 
-    clock["now"] += 30  # zenity --timeout 30 → default 'shutdown' → systemctl poweroff
+    clock["now"] += 30  # the user confirms Shutdown → systemctl poweroff
     started = clock["now"]
     clock["off_at"] = started + DESKTOP_SHUTDOWN
     _desktop_reports(api, "shutting_down")

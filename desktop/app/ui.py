@@ -36,7 +36,8 @@ def prompt_soft_suspend() -> str:
     """Ask what to do about the outage: 'sleep', 'shutdown' or 'cancel'.
 
     'shutdown' is returned only if the user confirmed it. No answer, a failing dialog
-    or no dialog tool at all gives DEFAULT_CHOICE.
+    or no dialog tool at all gives DEFAULT_CHOICE. Exit code 1 always means 'cancel':
+    a dialog that fails with it (zenity without a display) looks like a dismissed one.
     """
     title = "UPS Power Warning"
     text = "Power outage detected! What should the computer do?"
@@ -82,7 +83,8 @@ def prompt_soft_suspend() -> str:
             "--default",
             "Sleep",  # matched against the label, not the tag
         ]
-        close_after = timeout  # kdialog has no timeout option
+        # kdialog has no timeout option; 0 means no limit, as for zenity
+        close_after = timeout if timeout > 0 else None
     else:
         logger.error(
             f"No UI tool (zenity/kdialog) found. Notifying and defaulting to '{DEFAULT_CHOICE}'."
