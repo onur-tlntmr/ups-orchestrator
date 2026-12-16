@@ -52,6 +52,9 @@ class PowerAgent:
 
         self.loop = GLib.MainLoop()
         self.inhibit_fd = None
+        self._stopping = False  # SIGTERM/SIGINT received
+        self._shutting_down = False  # between PrepareForShutdown true and false
+        self._wake_source = None  # GLib source id of the pending wake-up
         self.hostname = socket.gethostname()
         self._state_url = f"{SERVER_BASE}/api/ups/{UPS_DEVICE_ID}/desktop/update-state"
         self._headers = {"X-UPS-Token": SHARED_TOKEN}
@@ -66,6 +69,10 @@ class PowerAgent:
         }
 
         for attempt in range(retries):
+            # A signal handler runs between (and inside) the attempts. Once it has
+            # sent 'offline', 'online' is no longer true.
+            if state == "online" and self._stopping:
+                return False
             try:
                 logger.info(f"Sending state '{state}' for {self.hostname} to {self._state_url}")
                 resp = requests.post(
@@ -73,6 +80,10 @@ class PowerAgent:
                 )
                 resp.raise_for_status()
                 logger.info("Successfully updated state")
+                if state == "online" and self._stopping:
+                    # This request was in flight when handle_signal sent 'offline'
+                    # and may have reached the server after it.
+                    self._send_state("offline", timeout_sec=REQUEST_TIMEOUT_FAST, retries=1)
                 return True
             except Exception as e:
                 logger.error(
@@ -127,18 +138,48 @@ class PowerAgent:
     def on_prepare_for_sleep(self, sleeping: bool) -> None:
         logger.info(f"PrepareForSleep received: {sleeping}")
 
+        self._cancel_wake()
         if sleeping:
             self._send_state("suspended", timeout_sec=REQUEST_TIMEOUT_FAST)
             self.release_delay_lock()
         else:
             logger.info("System woke up, waiting for network...")
-            time.sleep(NETWORK_WAIT_TIMEOUT)  # Wait for network interface
+            # Not time.sleep(): that blocks the main loop, so PrepareForShutdown would
+            # wait and a SIGTERM would not stop the 'online' below from being sent.
+            self._wake_source = GLib.timeout_add_seconds(NETWORK_WAIT_TIMEOUT, self._on_wake)
+
+    def _cancel_wake(self) -> None:
+        source, self._wake_source = self._wake_source, None
+        if source is not None:
+            GLib.source_remove(source)
+
+    def _on_wake(self) -> bool:
+        """Runs once, NETWORK_WAIT_TIMEOUT seconds after the system woke up."""
+        self._wake_source = None  # GLib removes the source when this returns
+        # _stopping last: a SIGTERM may arrive while logind is being asked.
+        if self._system_is_shutting_down() or self._stopping:
+            logger.info("Going down, not reporting 'online'")
+        else:
             self.take_delay_lock()
             self._send_state("online", timeout_sec=REQUEST_TIMEOUT_NORMAL, retries=5)
+        return GLib.SOURCE_REMOVE
+
+    def _system_is_shutting_down(self) -> bool:
+        if self._shutting_down:
+            return True
+        try:
+            # logind may know before its PrepareForShutdown signal gets here.
+            return bool(self.login1.PreparingForShutdown)
+        except Exception as e:
+            logger.warning(f"Failed to read PreparingForShutdown: {e}")
+            return False
 
     def on_prepare_for_shutdown(self, shutting_down: bool) -> None:
         logger.info(f"PrepareForShutdown received: {shutting_down}")
 
+        # A pending wake-up stays scheduled: it checks this flag when it is due, and
+        # still has to report 'online' if the shutdown is cancelled before that.
+        self._shutting_down = shutting_down
         if shutting_down:
             # We must be quick here
             self._send_state("shutting_down", timeout_sec=REQUEST_TIMEOUT_FAST, retries=1)
@@ -148,6 +189,8 @@ class PowerAgent:
 
     def handle_signal(self, signum, frame):
         logger.info(f"Received signal {signum}, shutting down agent...")
+        self._stopping = True
+        self._cancel_wake()
         self._send_state("offline", timeout_sec=REQUEST_TIMEOUT_FAST, retries=1)
         self.release_delay_lock()
         self.loop.quit()
@@ -182,7 +225,10 @@ class PowerAgent:
 
         logger.info("Power agent started")
         try:
-            self.loop.run()
+            # A signal during the startup above has called quit() already, which does
+            # nothing to a loop that is not running yet.
+            if not self._stopping:
+                self.loop.run()
         except Exception as e:
             logger.error(f"Main loop error: {e}")
         finally:
