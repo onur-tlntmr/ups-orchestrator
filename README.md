@@ -32,7 +32,7 @@ the desktop itself is already powered off (e.g. after a previous outage).
 ## Features
 
 - **Push-Based State Model:** The server pushes UPS states (like `ONBATT`) to the desktop agent instantly.
-- **Decentralized Decision:** The desktop agent receives the state and decides locally (via user prompt or timeout) whether to sleep or shut down.
+- **Decentralized Decision:** The desktop agent receives the state and decides locally whether to sleep or shut down: it asks the user, and sleeps if nobody answers in time. The prompt shuts the desktop down only when the user confirms Shutdown; as a fail-safe it also shuts down if the server is unreachable or suspending fails.
 - **Continuous Monitoring:** The desktop agent reports its availability (`online`) to the server.
 - **Power Recovery Cancellation:** If power returns (`ONLINE`), any pending operations are automatically cancelled on both server and agent.
 
@@ -51,6 +51,7 @@ Home Server                 Desktop Agent
     |                             |
     |                             | [2] Show UI Prompt (5s)
     |                             | (User Choice: Sleep / Shutdown)
+    |                             | (No answer: Sleep)
     |                             |
     | [3] Success Ack             |<----------------------------|
     |                             | (Action: suspend / shutdown)

@@ -1,3 +1,4 @@
+import importlib.util
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -5,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+DESKTOP_APP = ROOT / "desktop" / "app"
 sys.path.insert(0, str(ROOT / "server" / "app"))
 
 TOKEN = "test-token"
@@ -78,3 +80,22 @@ def api(monkeypatch, tmp_path):
         monkeypatch.setattr(ctx, "desktop_answers_ping", lambda: False)
 
     return h
+
+
+@pytest.fixture
+def agent(monkeypatch):
+    """desktop/app/agent.py loaded by path, with desktop/app's `config` and `ui`
+    in front of server/app's for the import only."""
+    monkeypatch.setenv("UPS_SHARED_TOKEN", "agent-test-token")
+    saved = {m: sys.modules.pop(m) for m in ("config", "ui") if m in sys.modules}
+    sys.path.insert(0, str(DESKTOP_APP))
+    try:
+        spec = importlib.util.spec_from_file_location("desktop_agent", DESKTOP_APP / "agent.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    finally:
+        sys.path.remove(str(DESKTOP_APP))
+        for m in ("config", "ui"):
+            sys.modules.pop(m, None)
+        sys.modules.update(saved)
+    return mod

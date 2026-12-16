@@ -6,13 +6,23 @@ from config import UI_PROMPT_TIMEOUT
 logger = logging.getLogger(__name__)
 
 
-def run_cmd(cmd: list[str]) -> tuple[int, str]:
+# What the desktop does when the outage prompt gets no answer.
+DEFAULT_CHOICE = "sleep"
+
+DIALOG_DISMISSED = 1  # Cancel, Esc or window closed (zenity and kdialog)
+ZENITY_TIMED_OUT = 5
+
+
+def run_dialog(cmd: list[str], timeout: int | None = None) -> tuple[int, str]:
+    """Exit code and stdout of a dialog. stderr stays out of the answer (it goes to
+    the journal): Qt and GTK print warnings there. A dialog still open after `timeout`
+    seconds is closed and raises subprocess.TimeoutExpired."""
     proc = subprocess.run(
         cmd,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
         text=True,
         check=False,
+        timeout=timeout,
     )
     return proc.returncode, proc.stdout.strip()
 
@@ -23,6 +33,11 @@ def notify(title: str, text: str) -> None:
 
 
 def prompt_soft_suspend() -> str:
+    """Ask what to do about the outage: 'sleep', 'shutdown' or 'cancel'.
+
+    'shutdown' is returned only if the user confirmed it. No answer, a failing dialog
+    or no dialog tool at all gives DEFAULT_CHOICE.
+    """
     title = "UPS Power Warning"
     text = "Power outage detected! What should the computer do?"
 
@@ -31,93 +46,78 @@ def prompt_soft_suspend() -> str:
     logger.info(f"Prompting user for action (timeout={timeout}s)")
 
     if shutil.which("zenity"):
-        logger.info("Using zenity for prompt")
-        code, out = run_cmd(
-            [
-                "zenity",
-                "--list",
-                "--radiolist",
-                "--title",
-                title,
-                "--text",
-                text,
-                "--column",
-                "",
-                "--column",
-                "Option",
-                "TRUE",
-                "Shutdown",
-                "FALSE",
-                "Sleep",
-                "--timeout",
-                str(timeout),
-            ]
-        )
-
-        if code == 0:
-            choice = "cancel"
-            if "Shutdown" in out:
-                choice = "shutdown"
-            elif "Sleep" in out:
-                choice = "sleep"
-            logger.info(f"User selected via zenity: {choice}")
-            return choice
-
-        if code == 1:  # Cancel button clicked or window closed
-            logger.info("User dismissed the zenity dialog (Cancel/close). Returning 'cancel'.")
-            return "cancel"
-
-        if code == 5:  # Zenity timeout
-            logger.warning(
-                f"Zenity timed out after {timeout}s. Defaulting to shutdown."
-            )
-            return "shutdown"
-
+        tool = "zenity"
+        cmd = [
+            "zenity",
+            "--list",
+            "--radiolist",
+            "--title",
+            title,
+            "--text",
+            text,
+            "--column",
+            "",
+            "--column",
+            "Option",
+            "TRUE",
+            "Sleep",
+            "FALSE",
+            "Shutdown",
+            "--timeout",
+            str(timeout),
+        ]
+        close_after = None  # zenity closes itself
+    elif shutil.which("kdialog"):
+        tool = "kdialog"
+        cmd = [
+            "kdialog",
+            "--menu",
+            text,
+            "sleep",
+            "Sleep",
+            "shutdown",
+            "Shutdown",
+            "cancel",
+            "Cancel",
+            "--default",
+            "Sleep",  # matched against the label, not the tag
+        ]
+        close_after = timeout  # kdialog has no timeout option
+    else:
         logger.error(
-            f"Zenity failed with code {code}, output: {out!r}. Returning default 'shutdown' for safety."
+            f"No UI tool (zenity/kdialog) found. Notifying and defaulting to '{DEFAULT_CHOICE}'."
         )
-        return "shutdown"
+        notify(title, text)
+        return DEFAULT_CHOICE
 
-    if shutil.which("kdialog"):
-        code, out = run_cmd(
-            [
-                "kdialog",
-                "--menu",
-                text,
-                "shutdown",
-                "Shutdown",
-                "sleep",
-                "Sleep",
-                "cancel",
-                "Cancel",
-                "--default",
-                "shutdown",
-                "--timeout",
-                str(timeout),
-            ]
-        )
+    logger.info(f"Using {tool} for prompt")
+    try:
+        code, out = run_dialog(cmd, close_after)
+    except subprocess.TimeoutExpired:
+        logger.warning(f"{tool} timed out after {timeout}s. Defaulting to '{DEFAULT_CHOICE}'.")
+        return DEFAULT_CHOICE
+    except OSError as e:
+        logger.error(f"{tool} could not be started: {e}. Defaulting to '{DEFAULT_CHOICE}'.")
+        return DEFAULT_CHOICE
 
-        if code == 0:
-            val = out.strip()
-            if val in {"shutdown", "sleep", "cancel"}:
-                logger.info(f"User selected via kdialog: {val}")
-                return val
-            # If code is 0 but output is empty, it might be a timeout in kdialog
-            logger.warning(
-                "Kdialog returned 0 but empty selection? Defaulting to shutdown."
-            )
-            return "shutdown"
+    if code == DIALOG_DISMISSED:
+        logger.info(f"User dismissed the {tool} dialog (Cancel/close). Returning 'cancel'.")
+        return "cancel"
 
-        logger.error(
-            f"kdialog failed with code {code}, output: {out!r}. Returning default 'shutdown' for safety."
-        )
-        return "shutdown"
+    # zenity prints the selected row on timeout as well; that is not an answer.
+    if code == ZENITY_TIMED_OUT:
+        logger.warning(f"{tool} timed out after {timeout}s. Defaulting to '{DEFAULT_CHOICE}'.")
+        return DEFAULT_CHOICE
+
+    choice = out.lower()  # zenity prints the label, kdialog the tag
+    if code == 0 and choice in {"sleep", "shutdown", "cancel"}:
+        logger.info(f"User selected via {tool}: {choice}")
+        return choice
 
     logger.error(
-        "No UI tool (zenity/kdialog) found. Notifying and returning default 'shutdown' for safety."
+        f"{tool} gave no usable answer (code {code}, output {out!r}). Defaulting to '{DEFAULT_CHOICE}'."
     )
-    notify(title, text)
-    return "shutdown"
+    return DEFAULT_CHOICE
 
 
 def show_critical_warning() -> None:
