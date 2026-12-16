@@ -6,37 +6,11 @@
 prompt path instead of the suspend path — no Wake-on-LAN, the critical_shutdown
 went to a sleeping desktop, and its UPS was cut while it slept.
 """
-import importlib.util
-import sys
 import threading
 from http.server import ThreadingHTTPServer
-from pathlib import Path
 
 import pytest
 import requests
-
-ROOT = Path(__file__).resolve().parents[1]
-DESKTOP_APP = ROOT / "desktop" / "app"
-TOKEN = "agent-test-token"
-
-
-@pytest.fixture
-def agent(monkeypatch):
-    """desktop/app/agent.py loaded by path, with desktop/app's `config` and `ui`
-    in front of server/app's for the import only."""
-    monkeypatch.setenv("UPS_SHARED_TOKEN", TOKEN)
-    saved = {m: sys.modules.pop(m) for m in ("config", "ui") if m in sys.modules}
-    sys.path.insert(0, str(DESKTOP_APP))
-    try:
-        spec = importlib.util.spec_from_file_location("desktop_agent", DESKTOP_APP / "agent.py")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-    finally:
-        sys.path.remove(str(DESKTOP_APP))
-        for m in ("config", "ui"):
-            sys.modules.pop(m, None)
-        sys.modules.update(saved)
-    return mod
 
 
 @pytest.fixture
@@ -48,7 +22,7 @@ def state_of(agent, monkeypatch):
     def get(logind):
         monkeypatch.setattr(agent, "_logind", lambda: logind, raising=False)
         resp = requests.get(f"http://127.0.0.1:{server.server_port}/state",
-                            headers={"X-UPS-Token": TOKEN}, timeout=5)
+                            headers={"X-UPS-Token": agent.SHARED_TOKEN}, timeout=5)
         return resp.json()["status"]
 
     yield get
