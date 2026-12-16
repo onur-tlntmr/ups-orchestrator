@@ -6,7 +6,7 @@
 %bcond desktop 1
 
 Name:           ups-orchestrator
-Version:        0.8.0
+Version:        0.9.0
 Release:        1%{?dist}
 Summary:        Coordinates server and desktop shutdowns during UPS power events
 License:        MIT
@@ -150,6 +150,9 @@ install -Dpm644 desktop/.env.example %{buildroot}%{_sysconfdir}/%{name}/desktop.
 %endif
 
 %changelog
+* Thu Dec 17 2026 Onur T. <onur@tatimur.com> - 0.9.0-1
+- TODO: describe this release.
+
 * Sat Nov 14 2026 Onur T. <onur@tatimur.com> - 0.8.0-1
 - TODO: describe this release.
 
