@@ -68,6 +68,9 @@ def desktop(prompt_timeout, agent, monkeypatch, tmp_path):
         return (tmp_path / f"{tool}.args").read_text().splitlines()
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), agent.LocalHandler)
+    # server_close() then waits for the handlers. One that outlived the test would find
+    # the real run_cmd back in place and could power off this machine.
+    server.daemon_threads = False
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     def push(command, **payload):
@@ -134,7 +137,7 @@ def test_kdialog_gets_only_supported_options_and_preselects_sleep(desktop):
     args = desktop.args("kdialog")
     assert [a for a in args if a.startswith("--")] == ["--menu", "--default"]
     menu = args.index("--menu") + 2
-    assert args[menu:menu + 4] == ["sleep", "Sleep", "shutdown", "Shutdown"]
+    assert args[menu:menu + 6] == ["sleep", "Sleep", "shutdown", "Shutdown", "cancel", "Cancel"]
     assert args[args.index("--default") + 1] == "Sleep"  # kdialog matches the label
 
 

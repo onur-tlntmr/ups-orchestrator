@@ -10,20 +10,23 @@ logger = logging.getLogger(__name__)
 DEFAULT_CHOICE = "sleep"
 
 DIALOG_DISMISSED = 1  # Cancel, Esc or window closed (zenity and kdialog)
-ZENITY_TIMED_OUT = 5
+DIALOG_TIMED_OUT = 5  # zenity's own code; run_dialog uses it for both
 
 
-def run_dialog(cmd: list[str], timeout: int | None = None) -> tuple[int, str]:
+def run_dialog(cmd: list[str], timeout: int | None) -> tuple[int, str]:
     """Exit code and stdout of a dialog. stderr stays out of the answer (it goes to
     the journal): Qt and GTK print warnings there. A dialog still open after `timeout`
-    seconds is closed and raises subprocess.TimeoutExpired."""
-    proc = subprocess.run(
-        cmd,
-        stdout=subprocess.PIPE,
-        text=True,
-        check=False,
-        timeout=timeout,
-    )
+    seconds is closed and gives DIALOG_TIMED_OUT."""
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return DIALOG_TIMED_OUT, ""
     return proc.returncode, proc.stdout.strip()
 
 
@@ -95,9 +98,6 @@ def prompt_soft_suspend() -> str:
     logger.info(f"Using {tool} for prompt")
     try:
         code, out = run_dialog(cmd, close_after)
-    except subprocess.TimeoutExpired:
-        logger.warning(f"{tool} timed out after {timeout}s. Defaulting to '{DEFAULT_CHOICE}'.")
-        return DEFAULT_CHOICE
     except OSError as e:
         logger.error(f"{tool} could not be started: {e}. Defaulting to '{DEFAULT_CHOICE}'.")
         return DEFAULT_CHOICE
@@ -107,7 +107,7 @@ def prompt_soft_suspend() -> str:
         return "cancel"
 
     # zenity prints the selected row on timeout as well; that is not an answer.
-    if code == ZENITY_TIMED_OUT:
+    if code == DIALOG_TIMED_OUT:
         logger.warning(f"{tool} timed out after {timeout}s. Defaulting to '{DEFAULT_CHOICE}'.")
         return DEFAULT_CHOICE
 
